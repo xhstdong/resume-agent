@@ -5,8 +5,8 @@ from langchain_community.document_loaders import PyPDFLoader, TextLoader, Unstru
 """
 For more information on `huggingface_hub` Inference API support, please check the docs: https://huggingface.co/docs/huggingface_hub/v0.22.2/en/guides/inference
 """
-client = InferenceClient("HuggingFaceH4/zephyr-7b-beta")
-
+client = InferenceClient("HuggingFaceH4/zephyr-7b-beta",
+                         provider = 'hf-inference')
 
 def respond(
     message,
@@ -47,7 +47,7 @@ def respond(
         if val[1]:
             messages.append({"role": "assistant", "content": val[1]})
 
-    messages.append({"role": "user", "content": f"Based on the candidate's resume, {message}" })
+    messages.append({"role": "user", "content": f"Based on the candidate's resume, and in a very concise manner, {message}" })
 
     response = ""
 
@@ -86,4 +86,5 @@ demo = gr.ChatInterface(
 
 
 if __name__ == "__main__":
-    demo.launch(share=True)
+    # demo.launch(share=True)
+    demo.queue().launch()
