@@ -5,7 +5,7 @@ from langchain_community.document_loaders import PyPDFLoader, TextLoader, Unstru
 """
 For more information on `huggingface_hub` Inference API support, please check the docs: https://huggingface.co/docs/huggingface_hub/v0.22.2/en/guides/inference
 """
-client = InferenceClient("HuggingFaceH4/zephyr-7b-beta",
+client = InferenceClient("HuggingFaceTB/SmolLM3-3B",
                          provider = 'hf-inference')
 
 def respond(message, history, system_message, max_tokens, temperature, top_p, context):
