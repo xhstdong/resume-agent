@@ -1,0 +1,13 @@
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.env
+.venv
+venv/
+env/
+.git
+.gitignore
+.gitattributes
+.DS_Store
+.conda
