@@ -5,8 +5,8 @@ from langchain_community.document_loaders import PyPDFLoader, TextLoader, Unstru
 """
 For more information on `huggingface_hub` Inference API support, please check the docs: https://huggingface.co/docs/huggingface_hub/v0.22.2/en/guides/inference
 """
-client = InferenceClient("HuggingFaceTB/SmolLM3-3B",
-                         provider = 'hf-inference')
+client = InferenceClient(model="HuggingFaceH4/zephyr-7b-beta",
+                         provider = 'auto')
 
 def respond(message, history, system_message, max_tokens, temperature, top_p, context):
     """
@@ -24,12 +24,12 @@ def respond(message, history, system_message, max_tokens, temperature, top_p, co
         str: The generated response.
         gr.update: A gradio update object with the updated conversation history.
     """
-    messages = [{"role": "system", "content": system_message}]
-    
-    # Use resume as context
+    combined_system = system_message
     if context:
-        messages.append({"role": "user", "content": f"The following is the candidate's resume:\n{context}"})
-
+        combined_system += f"\n\nHere is the candidate's resume:\n{context}"
+    
+    messages = [{"role": "system", "content": combined_system}]
+    
     # Add the conversation history to improve chat quality
     for user_msg, bot_msg in history:
         if user_msg:
@@ -91,7 +91,10 @@ def extract_resume_insight(file_obj, system_message, max_tokens, temperature, to
         context = "\n".join([doc.page_content for doc in documents])
 
         prompt = f"""
-            You are an experienced HR professional evaluating resumes.
+            This is the candidate's resume:
+            \"\"\"
+            {context}
+            \"\"\"
 
             Your task is to extract **exactly five** key points from the candidate's resume that are most important for HR screening.
 
@@ -102,11 +105,6 @@ def extract_resume_insight(file_obj, system_message, max_tokens, temperature, to
             3. [Third point]
             4. [Fourth point]
             5. [Fifth point]
-
-            Resume:
-            \"\"\"
-            {context}
-            \"\"\"
             """
         response = ""
         messages = [{"role": "system", "content": system_message}, {"role": "user", "content": prompt}]
@@ -132,7 +130,7 @@ with gr.Blocks() as demo:
     gr.Markdown("### 📄 Upload a Resume to Begin")
     
     system_message = gr.State(
-    value="You are an HR specialist reviewing resumes and providing feedback."
+    value="You are an HR specialist reviewing resumes and providing feedback. Be brief in your response. Use less than 10 sentences."
     )
     file_input = gr.File(label="Upload Resume", type="filepath")
     with gr.Row():
@@ -167,5 +165,7 @@ with gr.Blocks() as demo:
 
 
 if __name__ == "__main__":
-    # demo.launch(share=True)
-    demo.queue().launch()
+    # demo.launch()
+    import os
+    port = int(os.environ.get("PORT", 7860))
+    demo.queue().launch(server_name="0.0.0.0", server_port=port)
