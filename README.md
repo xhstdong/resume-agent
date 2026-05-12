@@ -11,4 +11,6 @@ license: apache-2.0
 short_description: Get a LLM to summarize resume for you
 ---
 
-Check out the configuration reference at https://huggingface.co/docs/hub/spaces-config-reference
+See the version deployed on render at https://resume-agent-zkob.onrender.com
+
+Note that due to using free tier, start up may take 10+ mins
