@@ -1,4 +1,5 @@
 import gradio as gr
+import re
 from huggingface_hub import InferenceClient
 from langchain_community.document_loaders import PyPDFLoader, TextLoader, UnstructuredWordDocumentLoader, CSVLoader
 
@@ -6,7 +7,7 @@ from langchain_community.document_loaders import PyPDFLoader, TextLoader, Unstru
 For more information on `huggingface_hub` Inference API support, please check the docs: https://huggingface.co/docs/huggingface_hub/v0.22.2/en/guides/inference
 """
 client = InferenceClient(model="HuggingFaceH4/zephyr-7b-beta",
-                         provider = 'auto')
+                         provider='auto')
 
 def respond(message, history, system_message, max_tokens, temperature, top_p, context):
     """
@@ -26,30 +27,39 @@ def respond(message, history, system_message, max_tokens, temperature, top_p, co
     """
     combined_system = system_message
     if context:
-        combined_system += f"\n\nHere is the candidate's resume:\n{context}"
+        combined_system = combined_system.split("</s>")[0] 
+        combined_system += f"\n\nHere is the candidate's resume:\n \"\"\"{context}\"\"\"\n\n Using this resume, complete this conversation: </s>"
     
-    messages = [{"role": "system", "content": combined_system}]
+    messages = [{"role": "user", "content": combined_system}]
     
-    # Add the conversation history to improve chat quality
     for user_msg, bot_msg in history:
         if user_msg:
             messages.append({"role": "user", "content": user_msg})
         if bot_msg:
             messages.append({"role": "assistant", "content": bot_msg})
 
-    messages.append({"role": "user", "content": message})
+    last_message = "<|user|> " + message + "</s>"
+    messages.append({"role": "user", "content": last_message})
 
     response = ""
-    for message in client.chat_completion(
+    for msg in client.chat_completion(
         messages,
         max_tokens=max_tokens,
         stream=True,
         temperature=temperature,
         top_p=top_p,
     ):
-        token = message.choices[0].delta.content
-        response += token
-        yield response
+        if msg.choices:
+            token = msg.choices[0].delta.content
+            if token is not None:
+                response += token
+        prefixes = ["<|assistant|>", "[ASS]"]
+        cleaned_response = response
+        for prefix in prefixes:
+            if cleaned_response.startswith(prefix):
+                cleaned_response = cleaned_response[len(prefix):]
+                break
+        yield cleaned_response
 
 def show_loading(*args):
     return gr.update(visible=True)
@@ -69,76 +79,88 @@ def extract_resume_insight(file_obj, system_message, max_tokens, temperature, to
         gr.update: A gradio update object that turns on the chat container.
         gr.update: A gradio update object that turns off the loading message.
     """
-    # prompt for file upload
     if file_obj is None:
         return gr.update(value="Please upload a resume first.", visible=True), None, gr.update(visible=False)
     file_path = file_obj if isinstance(file_obj, str) else file_obj.name
-    # Determine file type and load with appropriate loader
-    if file_path.name.endswith(".pdf"):
-        loader = PyPDFLoader(file_path.name)
-    elif file_path.name.endswith(".txt"):
-        loader = TextLoader(file_path.name)
-    elif file_path.name.endswith(".docx") or file_path.name.endswith(".doc"):
-        loader = UnstructuredWordDocumentLoader(file_path.name)
-    elif file_path.name.endswith(".csv"):
-        loader = CSVLoader(file_path.name)
-    else:
-        return gr.update(value="Unsupported file type.", visible=True), None, gr.update(visible=False)
 
-    # Extract text from the document
-    try: 
+    if file_path.endswith(".pdf"):
+        loader = PyPDFLoader(file_path)
+    elif file_path.endswith(".txt"):
+        loader = TextLoader(file_path)
+    elif file_path.endswith(".docx") or file_path.endswith(".doc"):
+        loader = UnstructuredWordDocumentLoader(file_path)
+    elif file_path.endswith(".csv"):
+        loader = CSVLoader(file_path)
+    else:
+        return gr.update(value="Unsupported file type.", visible=True), None, gr.update(visible=False), gr.update(visible=False)
+
+    try:
         documents = loader.load()
         context = "\n".join([doc.page_content for doc in documents])
 
-        prompt = f"""
-            This is the candidate's resume:
-            \"\"\"
-            {context}
-            \"\"\"
+        # Stronger prompt: explicit format instruction + few-shot example to
+        # anchor the model on structure rather than free-form summarisation
+        prompt = f"""<|user|>
+Extract exactly five key screening points from the resume below. You output ONLY a numbered list. No prose, no greetings, no explanation.
+Rules:
+- Output ONLY lines 1–5, nothing else.
+- Each line: a number, a period, a space, then one concise sentence (≤20 words).
+- Do NOT include an introduction, conclusion, or any extra text.
 
-            Your task is to extract **exactly five** key points from the candidate's resume that are most important for HR screening.
 
-            Be **brief** and use the following format (no more, no less):
+Resume:
+\"\"\"
+{context}
+\"\"\"
 
-            1. [First point]
-            2. [Second point]
-            3. [Third point]
-            4. [Fourth point]
-            5. [Fifth point]
-            """
-        response = ""
-        messages = [{"role": "system", "content": system_message}, {"role": "user", "content": prompt}]
+Now output exactly five numbered points about this candidate:</s>
+<|assistant|>
+1."""
 
-        for message in client.chat_completion(
+        response = "1."
+        combined_prompt = system_message + prompt
+        messages = [{"role": "user", "content": combined_prompt}]
+
+        # FIX: use lower temperature for structured extraction
+        for msg in client.chat_completion(
             messages,
-            max_tokens=max_tokens,
+            max_tokens=max_tokens,       
             stream=True,
-            temperature=temperature,
+            temperature=temperature,  
             top_p=top_p,
         ):
-            token = message.choices[0].delta.content
+            if msg.choices:
+                token = msg.choices[0].delta.content
+                if token is not None:
+                    response += token
 
-            response += token
-        
-        return gr.update(value=response, visible=True), context, gr.update(visible=True), gr.update(visible=False)
+        # Post-process: keep only lines that start with 1.–5.
+        lines = response.strip().splitlines()
+        numbered = [l.strip() for l in lines if l.strip() and l.strip()[0].isdigit()]
+        clean = "\n".join(numbered[:5])  # guard against model over-generating
+
+        if not clean:
+            clean = response.strip()  # fallback: show raw if parsing fails
+
+        return gr.update(value=clean, visible=True), context, gr.update(visible=True), gr.update(visible=False)
+
     except Exception as e:
-        return gr.update(value=f"Error: {e}", visible=True), None, gr.update(visible=False), gr.update(visible=False)  
-    
+        return gr.update(value=f"Error: {e}", visible=True), None, gr.update(visible=False), gr.update(visible=False)
+
+
 # Gradio app
 with gr.Blocks() as demo:
-    # require a resume to be uploaded by user
     gr.Markdown("### 📄 Upload a Resume to Begin")
-    
+
     system_message = gr.State(
-    value="You are an HR specialist reviewing resumes and providing feedback. Be brief in your response. Use less than 10 sentences."
+        value="<|system|> You are an HR specialist reviewing resumes and providing feedback. Be brief in your response. Use less than 10 sentences.</s>"
     )
     file_input = gr.File(label="Upload Resume", type="filepath")
     with gr.Row():
-        max_tokens = gr.Slider(minimum=64, maximum=2048, value=512, step=1, label="Max new tokens")
-        temperature = gr.Slider(minimum=0.1, maximum=2.0, value=0.7, step=0.1, label="Temperature")
+        max_tokens = gr.Slider(minimum=64, maximum=2048, value=300, step=1, label="Max new tokens")
+        temperature = gr.Slider(minimum=0.1, maximum=2.0, value=0.1, step=0.1, label="Temperature")
         top_p = gr.Slider(minimum=0.1, maximum=1.0, value=0.95, step=0.05, label="Top-p")
 
-    # Use state to change UI flow
     context_state = gr.State()
     loading_msg = gr.Markdown("⏳ Generating insights from resume, please wait...", visible=False)
     insights_output = gr.Textbox(label="Resume Highlights", visible=False, lines=6)
@@ -150,7 +172,6 @@ with gr.Blocks() as demo:
             additional_inputs=[system_message, max_tokens, temperature, top_p, context_state],
         )
 
-    # Trigger when file is uploaded
     file_input.change(
         fn=show_loading,
         inputs=[],
@@ -162,7 +183,6 @@ with gr.Blocks() as demo:
         inputs=[file_input, system_message, max_tokens, temperature, top_p],
         outputs=[insights_output, context_state, chat_container, loading_msg]
     )
-
 
 if __name__ == "__main__":
     # demo.launch()
